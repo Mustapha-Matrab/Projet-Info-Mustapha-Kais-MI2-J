@@ -1,126 +1,102 @@
 #include "age_data.h"
 #include "csv.h"
+#include "input.h"
 
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
-#define AGE_MAX 120
-#define TYPES 4
-#define GENRES 3
-#define TAILLE_BARRE 30
+#define TYPE_COUNT 4
+#define GENDER_COUNT 3
+#define BAR_WIDTH 30
 
-/* Un maillon pour chaque age present, classe du plus grand au plus petit. */
-typedef struct Age {
+typedef struct AgeNode {
     int age;
-    /* Type : 0 inconnu, 1 conducteur, 2 passager, 3 pieton.
-       Genre : 0 inconnu, 1 masculin, 2 feminin. */
-    unsigned long long compteurs[TYPES][GENRES];
-    struct Age *suivant;
-} Age;
+    /* Par exemple, counts[3][2] compte les piétonnes de cet âge. */
+    unsigned long long counts[TYPE_COUNT][GENDER_COUNT];
+    struct AgeNode *next;
+} AgeNode;
 
-/* Cherche l'age et cree un maillon a la bonne place si necessaire. */
-static int ajouter_personne(Age **liste, int age, int type, int genre)
+static int add_person(AgeNode **first, int age, int type, int gender)
 {
-    Age *precedent = NULL;
-    Age *courant = *liste;
+    AgeNode *previous = NULL;
+    AgeNode *current = *first;
 
-    while (courant != NULL && courant->age > age) {
-        precedent = courant;
-        courant = courant->suivant;
+    /* L'ordre décroissant permet ensuite d'afficher les plus âgés en premier. */
+    while (current != NULL && current->age > age) {
+        previous = current;
+        current = current->next;
     }
-    if (courant == NULL || courant->age != age) {
-        Age *nouveau = calloc(1, sizeof *nouveau);
-        if (nouveau == NULL) return 0;
-        nouveau->age = age;
-        nouveau->suivant = courant;
-        if (precedent == NULL) {
-            *liste = nouveau;
-        } else {
-            precedent->suivant = nouveau;
+    if (current == NULL || current->age != age) {
+        AgeNode *new_node = calloc(1, sizeof *new_node);
+        if (new_node == NULL) {
+            return 0;
         }
-        courant = nouveau;
+        new_node->age = age;
+        new_node->next = current;
+        if (previous == NULL) {
+            /* Un nouvel âge en tête change le premier maillon de la liste. */
+            *first = new_node;
+        } else {
+            previous->next = new_node;
+        }
+        current = new_node;
     }
-    courant->compteurs[type][genre]++;
+    current->counts[type][gender]++;
     return 1;
 }
 
-static void liberer_ages(Age *liste)
+static void free_ages(AgeNode *first)
 {
-    while (liste != NULL) {
-        Age *suivant = liste->suivant;
-        free(liste);
-        liste = suivant;
+    while (first != NULL) {
+        AgeNode *next = first->next;
+        free(first);
+        first = next;
     }
 }
 
-/* Lit un entier entierement, sans laisser une saisie invalide dans le clavier. */
-static int lire_choix(const char *question, int maximum, int *choix)
+/* Une ligne de la pyramide représente un âge et une catégorie de la vue choisie. */
+static unsigned long long count_group(const AgeNode *node, int type_filter, int gender_filter,
+                                      int view, int group)
 {
-    char ligne[128];
-    for (;;) {
-        char *fin;
-        long valeur;
-        printf("%s", question);
-        fflush(stdout);
-        if (fgets(ligne, sizeof ligne, stdin) == NULL) return 0;
-        if (strchr(ligne, '\n') == NULL && !feof(stdin)) {
-            int c = getchar();
-            if (c != '\n' && c != EOF) {
-                while ((c = getchar()) != '\n' && c != EOF) {}
-                puts("Saisie trop longue.");
+    unsigned long long count = 0;
+    for (int type = 0; type < TYPE_COUNT; type++) {
+        if (type_filter != 0 && type != type_filter) {
+            continue;
+        }
+        for (int gender = 0; gender < GENDER_COUNT; gender++) {
+            if (gender_filter != 0 && gender != gender_filter) {
                 continue;
             }
-        }
-        errno = 0;
-        valeur = strtol(ligne, &fin, 10);
-        if (fin == ligne) {
-            puts("Choix invalide, recommencez.");
-            continue;
-        }
-        while (*fin == ' ' || *fin == '\t' || *fin == '\r' || *fin == '\n') fin++;
-        if (*fin != '\0' || errno == ERANGE || valeur < 0 || valeur > maximum) {
-            puts("Choix invalide, recommencez.");
-            continue;
-        }
-        *choix = (int)valeur;
-        return 1;
-    }
-}
-
-/* La valeur 0 dans les filtres signifie que tous les types ou genres sont inclus. */
-static unsigned long long compter(const Age *maillon, int type_filtre, int genre_filtre,
-                                  int vue, int categorie)
-{
-    unsigned long long nombre = 0;
-    for (int type = 0; type < TYPES; type++) {
-        for (int genre = 0; genre < GENRES; genre++) {
-            if ((type_filtre == 0 || type == type_filtre) &&
-                (genre_filtre == 0 || genre == genre_filtre) &&
-                ((vue == 1 && genre == categorie) || (vue == 2 && type == categorie))) {
-                nombre += maillon->compteurs[type][genre];
+            int category = type;
+            if (view == 1) {
+                category = gender;
+            }
+            if (category == group) {
+                count += node->counts[type][gender];
             }
         }
     }
-    return nombre;
+    return count;
 }
 
-static void afficher_pyramide(const Age *liste, int vue, int type_filtre, int genre_filtre)
+static void display_pyramid(const AgeNode *first, int view, int type_filter, int gender_filter)
 {
-    const char *noms_genres[] = {"Genre inconnu", "Masculin", "Feminin"};
-    const char *noms_types[] = {"Type inconnu", "Conducteur", "Passager", "Pieton"};
-    const char **noms = vue == 1 ? noms_genres : noms_types;
-    int categories = vue == 1 ? GENRES : TYPES;
+    const char *gender_names[] = {"Genre inconnu", "Masculin", "Feminin"};
+    const char *type_names[] = {"Type inconnu", "Conducteur", "Passager", "Pieton"};
+    int group_count = TYPE_COUNT;
+    if (view == 1) {
+        group_count = GENDER_COUNT;
+    }
     unsigned long long total = 0, maximum = 0;
-    const Age *courant;
 
-    /* Le total sert aux pourcentages ; le maximum sert a dessiner les barres. */
-    for (courant = liste; courant != NULL; courant = courant->suivant) {
-        for (int i = 0; i < categories; i++) {
-            unsigned long long nombre = compter(courant, type_filtre, genre_filtre, vue, i);
-            total += nombre;
-            if (nombre > maximum) maximum = nombre;
+    /* Premier passage : le total donne les pourcentages, le maximum fixe l'échelle. */
+    for (const AgeNode *node = first; node != NULL; node = node->next) {
+        for (int group = 0; group < group_count; group++) {
+            unsigned long long count = count_group(node, type_filter, gender_filter, view, group);
+            total += count;
+            if (count > maximum) {
+                maximum = count;
+            }
         }
     }
     printf("\nPersonnes correspondant aux filtres : %llu\n", total);
@@ -130,67 +106,90 @@ static void afficher_pyramide(const Age *liste, int vue, int type_filtre, int ge
     }
     puts("Pourcentage : part de toutes les personnes correspondant aux filtres.");
     puts("Barres : la plus grande correspond a 30 #.\n");
-    for (courant = liste; courant != NULL; courant = courant->suivant) {
-        for (int i = 0; i < categories; i++) {
-            unsigned long long nombre = compter(courant, type_filtre, genre_filtre, vue, i);
-            if (nombre == 0) continue;
-            /* Calcul en double pour eviter un depassement lors de la multiplication. */
-            int longueur = (int)(TAILLE_BARRE * (double)nombre / (double)maximum + 0.5);
-            if (longueur == 0) longueur = 1;
-            printf("%3d ans | %-14s | %8llu | %6.2f %% | ", courant->age, noms[i],
-                   nombre, 100.0 * (double)nombre / (double)total);
-            for (int j = 0; j < longueur; j++) putchar('#');
+
+    /* Second passage : chaque groupe non vide a une barre d'au moins un caractère. */
+    for (const AgeNode *node = first; node != NULL; node = node->next) {
+        for (int group = 0; group < group_count; group++) {
+            unsigned long long count = count_group(node, type_filter, gender_filter, view, group);
+            if (count == 0) {
+                continue;
+            }
+            double share_of_max = (double)count / maximum;
+            int width = (int)(BAR_WIDTH * share_of_max + 0.5);
+            if (width == 0) {
+                width = 1;
+            }
+            const char *label;
+            if (view == 1) {
+                label = gender_names[group];
+            } else {
+                label = type_names[group];
+            }
+            double percent = 100.0 * count / total;
+            printf("%3d ans | %-14s | %8llu | %6.2f %% | ", node->age, label, count, percent);
+            for (int i = 0; i < width; i++) {
+                putchar('#');
+            }
             putchar('\n');
         }
     }
     putchar('\n');
 }
 
-static void menu_age(const Age *liste)
+static void age_menu(const AgeNode *first)
 {
-    int vue, type, genre;
-    for (;;) {
+    int view, type, gender;
+    while (1) {
         puts("\nStatistiques par age :");
         puts("1 - Repartition par genre\n2 - Repartition par type d'usager\n0 - Quitter");
-        if (!lire_choix("Votre choix : ", 2, &vue) || vue == 0) return;
+        if (read_choice("Votre choix : ", 2, &view) == 0 || view == 0) {
+            return;
+        }
         puts("\nFiltre sur le type : 0 - Tous ; 1 - Conducteurs ; 2 - Passagers ; 3 - Pietons");
-        if (!lire_choix("Votre choix : ", 3, &type)) return;
+        if (read_choice("Votre choix : ", 3, &type) == 0) {
+            return;
+        }
         puts("Filtre sur le genre : 0 - Tous ; 1 - Masculin ; 2 - Feminin");
-        if (!lire_choix("Votre choix : ", 2, &genre)) return;
-        afficher_pyramide(liste, vue, type, genre);
+        if (read_choice("Votre choix : ", 2, &gender) == 0) {
+            return;
+        }
+        display_pyramid(first, view, type, gender);
     }
 }
 
 int age_data_run(FILE *file)
 {
-    Age *liste = NULL;
-    CsvRow ligne;
-    size_t lignes = 0, ignores = 0;
-    int statut;
+    AgeNode *first = NULL;
+    CsvRow row;
+    size_t lines = 0, skipped = 0;
+    int status;
 
-    while ((statut = csv_read_row(file, &ligne, lignes + 2)) == 1) {
-        lignes++;
-        /* Le CSV ne donne pas les dates exactes : c'est une estimation de l'age. */
-        long long age = (long long)ligne.year - ligne.birth_year;
-        if (ligne.birth_year <= 0 || age < 0 || age > AGE_MAX) {
-            ignores++;
+    while (1) {
+        status = csv_read_row(file, &row, lines + 2);
+        if (status != 1) {
+            break;
+        }
+        lines++;
+        int age = estimated_age(&row);
+        if (age < 0) {
+            skipped++;
             continue;
         }
-        int type = ligne.user_type >= 1 && ligne.user_type <= 3 ? ligne.user_type : 0;
-        int genre = ligne.gender >= 1 && ligne.gender <= 2 ? ligne.gender : 0;
-        if (!ajouter_personne(&liste, (int)age, type, genre)) {
-            fprintf(stderr, "Memoire insuffisante a la ligne %zu.\n", lignes + 1);
-            liberer_ages(liste);
+        int type = category_code(row.user_type, 3);
+        int gender = category_code(row.gender, 2);
+        if (add_person(&first, age, type, gender) == 0) {
+            fprintf(stderr, "Memoire insuffisante a la ligne %zu.\n", lines + 1);
+            free_ages(first);
             return 1;
         }
     }
-    if (statut < 0) {
-        liberer_ages(liste);
+    if (status < 0) {
+        free_ages(first);
         return 1;
     }
-    printf("Lecture terminee : %zu lignes ; %zu ages inconnus ou incoherents ignores.\n", lignes, ignores);
+    printf("Lecture terminee : %zu lignes ; %zu ages inconnus ou incoherents ignores.\n", lines, skipped);
     puts("Age estime : annee de l'accident moins annee de naissance.");
-    menu_age(liste);
-    liberer_ages(liste);
+    age_menu(first);
+    free_ages(first);
     return 0;
 }

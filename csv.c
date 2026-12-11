@@ -55,21 +55,56 @@ int csv_read_row(FILE *file, CsvRow *row, size_t line_number)
     if (status != 1) {
         return status;
     }
+    /* strtol laisse end juste après le nombre lu. On doit y trouver le séparateur
+       entre deux colonnes, ou la fin du texte après la neuvième. */
     for (int i = 0; i < 9; i++) {
         char *end;
         long value;
+        char separator = ';';
+        if (i == 8) {
+            separator = '\0';
+        }
 
         errno = 0;
         value = strtol(cursor, &end, 10);
         if (cursor == end || errno == ERANGE || value < INT_MIN || value > INT_MAX ||
-            (i < 8 ? *end != ';' : *end != '\0')) {
+            *end != separator) {
             fprintf(stderr, "Ligne %zu : colonne %d invalide ou manquante.\n", line_number, i + 1);
             return -1;
         }
         values[i] = (int)value;
-        cursor = end + (i < 8 ? 1 : 0);
+        if (i < 8) {
+            cursor = end + 1;
+        }
     }
-    *row = (CsvRow){values[0], values[1], values[2], values[3], values[4],
-                    values[5], values[6], values[7], values[8]};
+    row->year = values[0];
+    row->collision_id = values[1];
+    row->vehicle_id = values[2];
+    row->location = values[3];
+    row->user_type = values[4];
+    row->severity = values[5];
+    row->gender = values[6];
+    row->birth_year = values[7];
+    row->purpose = values[8];
     return 1;
+}
+
+int estimated_age(const CsvRow *row)
+{
+    if (row->birth_year <= 0 || row->birth_year > row->year) {
+        return -1;
+    }
+    int age = row->year - row->birth_year;
+    if (age > 120) {
+        return -1;
+    }
+    return age;
+}
+
+unsigned char category_code(int value, int maximum)
+{
+    if (value < 1 || value > maximum) {
+        return 0;
+    }
+    return (unsigned char)value;
 }

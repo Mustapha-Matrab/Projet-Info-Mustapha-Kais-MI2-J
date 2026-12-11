@@ -1,10 +1,7 @@
 #include "year_data.h"
 #include "csv.h"
-
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "avl.h"
+#include "input.h"
 
 #define FIRST_YEAR 2005
 #define YEAR_COUNT 20
@@ -12,93 +9,9 @@
 typedef struct {
     unsigned long long accidents;
     unsigned long long people;
-    /* 0 : inconnue ou autre, 1 : indemne, 2 : tue, 3 : grave, 4 : leger. */
+    /* 0 : inconnue, 1 : indemne, 2 : tué, 3 : blessé grave, 4 : blessé léger. */
     unsigned long long severity[5];
 } YearStats;
-
-/* AVL temporaire : chaque noeud identifie un accident deja rencontre. */
-typedef struct AccidentKey {
-    int year, id, height;
-    struct AccidentKey *left, *right;
-} AccidentKey;
-
-static int height(const AccidentKey *node)
-{
-    return node == NULL ? 0 : node->height;
-}
-
-static void update_height(AccidentKey *node)
-{
-    int left = height(node->left), right = height(node->right);
-    node->height = 1 + (left > right ? left : right);
-}
-
-static AccidentKey *rotate_right(AccidentKey *node)
-{
-    AccidentKey *pivot = node->left;
-    node->left = pivot->right;
-    pivot->right = node;
-    update_height(node);
-    update_height(pivot);
-    return pivot;
-}
-
-static AccidentKey *rotate_left(AccidentKey *node)
-{
-    AccidentKey *pivot = node->right;
-    node->right = pivot->left;
-    pivot->left = node;
-    update_height(node);
-    update_height(pivot);
-    return pivot;
-}
-
-/* inserted : 1 si nouveau, 0 si deja present, -1 si allocation impossible. */
-static AccidentKey *insert_key(AccidentKey *node, int year, int id, int *inserted)
-{
-    if (node == NULL) {
-        node = malloc(sizeof *node);
-        if (node == NULL) {
-            *inserted = -1;
-            return NULL;
-        }
-        *node = (AccidentKey){year, id, 1, NULL, NULL};
-        *inserted = 1;
-        return node;
-    }
-    if (year == node->year && id == node->id) {
-        *inserted = 0;
-        return node;
-    }
-    if (year < node->year || (year == node->year && id < node->id)) {
-        node->left = insert_key(node->left, year, id, inserted);
-    } else {
-        node->right = insert_key(node->right, year, id, inserted);
-    }
-    if (*inserted != 1) return node;
-    update_height(node);
-    int balance = height(node->left) - height(node->right);
-    if (balance > 1) {
-        if (height(node->left->right) > height(node->left->left))
-            node->left = rotate_left(node->left);
-        return rotate_right(node);
-    }
-    if (balance < -1) {
-        if (height(node->right->left) > height(node->right->right))
-            node->right = rotate_right(node->right);
-        return rotate_left(node);
-    }
-    return node;
-}
-
-static void free_keys(AccidentKey *node)
-{
-    if (node != NULL) {
-        free_keys(node->left);
-        free_keys(node->right);
-        free(node);
-    }
-}
 
 static void display_year(int year, const YearStats *stats)
 {
@@ -109,40 +22,74 @@ static void display_year(int year, const YearStats *stats)
     printf("Gravite inconnue ou autre : %llu\n\n", stats->severity[0]);
 }
 
-static void year_menu(const YearStats stats[YEAR_COUNT])
+static void compare_years(const YearStats stats[YEAR_COUNT])
 {
-    char input[128];
-    for (;;) {
-        char *end;
-        long year;
-        printf("Annee entre 2005 et 2024 (0 pour quitter) : ");
-        fflush(stdout);
-        if (fgets(input, sizeof input, stdin) == NULL) {
-            putchar('\n');
-            return;
-        }
-        if (strchr(input, '\n') == NULL && !feof(stdin)) {
-            int c = getchar();
-            if (c != EOF && c != '\n') {
-                while ((c = getchar()) != '\n' && c != EOF) {}
-                puts("Saisie trop longue.");
-                continue;
-            }
-        }
-        errno = 0;
-        year = strtol(input, &end, 10);
-        if (end == input) {
-            puts("Saisis une annee valide, ou 0 pour quitter.");
+    int choice;
+    puts("\nComparer les années présentes dans le fichier, selon le nombre de :");
+    puts("1 - Accidents\n2 - Tués\n3 - Blessés graves\n4 - Blessés légers\n0 - Retour");
+    if (read_choice("Votre choix : ", 4, &choice) == 0 || choice == 0) {
+        return;
+    }
+
+    /* Une année absente du CSV ne doit pas gagner avec un total de zéro. */
+    unsigned long long totals[YEAR_COUNT] = {0};
+    unsigned long long minimum = 0, maximum = 0;
+    int years_found = 0;
+    for (int i = 0; i < YEAR_COUNT; i++) {
+        if (stats[i].people == 0) {
             continue;
         }
-        while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
-        if (*end != '\0' || errno == ERANGE ||
-            (year != 0 && (year < FIRST_YEAR || year >= FIRST_YEAR + YEAR_COUNT))) {
-            puts("Saisis une annee valide, ou 0 pour quitter.");
-        } else if (year == 0) {
-            return;
+        if (choice == 1) {
+            totals[i] = stats[i].accidents;
         } else {
-            display_year((int)year, &stats[year - FIRST_YEAR]);
+            /* Les choix 2, 3 et 4 correspondent aux codes de gravité du CSV. */
+            totals[i] = stats[i].severity[choice];
+        }
+        if (years_found == 0 || totals[i] < minimum) {
+            minimum = totals[i];
+        }
+        if (years_found == 0 || totals[i] > maximum) {
+            maximum = totals[i];
+        }
+        years_found++;
+    }
+    if (years_found == 0) {
+        puts("Aucune année à comparer dans ce fichier.");
+        return;
+    }
+
+    /* Ce deuxième passage affiche aussi les années à égalité. */
+    const char *names[] = {"", "accidents", "tués", "blessés graves", "blessés légers"};
+    printf("\nCritère : %s | Années présentes : %d\n", names[choice], years_found);
+    printf("Meilleure (minimum = %llu) :", minimum);
+    for (int i = 0; i < YEAR_COUNT; i++) {
+        if (stats[i].people > 0 && totals[i] == minimum) {
+            printf(" %d", FIRST_YEAR + i);
+        }
+    }
+    printf("\nPire (maximum = %llu) :", maximum);
+    for (int i = 0; i < YEAR_COUNT; i++) {
+        if (stats[i].people > 0 && totals[i] == maximum) {
+            printf(" %d", FIRST_YEAR + i);
+        }
+    }
+    putchar('\n');
+}
+
+static void year_menu(const YearStats stats[YEAR_COUNT])
+{
+    int choice;
+    while (read_choice("\nAnnée 2005-2024 | 1 - Comparer les années | 0 - Quitter : ",
+                       FIRST_YEAR + YEAR_COUNT - 1, &choice)) {
+        if (choice == 0) {
+            return;
+        }
+        if (choice == 1) {
+            compare_years(stats);
+        } else if (choice >= FIRST_YEAR) {
+            display_year(choice, &stats[choice - FIRST_YEAR]);
+        } else {
+            puts("Saisis une année entre 2005 et 2024, 1 pour comparer ou 0 pour quitter.");
         }
     }
 }
@@ -150,33 +97,51 @@ static void year_menu(const YearStats stats[YEAR_COUNT])
 int year_data_run(FILE *file)
 {
     YearStats stats[YEAR_COUNT] = {0};
-    AccidentKey *seen = NULL;
+    Accident *seen = NULL;
     CsvRow row;
     size_t lines = 0, ignored = 0;
     int status;
 
-    while ((status = csv_read_row(file, &row, lines + 2)) == 1) {
-        int inserted = 0;
+    /* L'en-tête est la ligne 1. Le premier appel lit la ligne 2. */
+    while (1) {
+        status = csv_read_row(file, &row, lines + 2);
+        if (status != 1) {
+            break;
+        }
         lines++;
         if (row.year < FIRST_YEAR || row.year >= FIRST_YEAR + YEAR_COUNT) {
             ignored++;
             continue;
         }
+        /* La case 0 représente 2005, la case 1 représente 2006, etc. */
         YearStats *current = &stats[row.year - FIRST_YEAR];
-        seen = insert_key(seen, row.year, row.collision_id, &inserted);
-        if (inserted < 0) {
+        Accident *entry;
+        int inserted;
+        long long key = accident_key(row.year, row.collision_id);
+        seen = avl_insert(seen, key, &entry, &inserted);
+        if (entry == NULL) {
             fprintf(stderr, "Memoire insuffisante a la ligne %zu.\n", lines + 1);
-            free_keys(seen);
+            avl_free(seen);
             return 1;
         }
-        current->accidents += (unsigned)inserted;
+
+        /* Chaque ligne ajoute une personne. Seule une nouvelle clé ajoute un accident. */
+        if (inserted == 1) {
+            current->accidents++;
+        }
         current->people++;
-        current->severity[row.severity >= 1 && row.severity <= 4 ? row.severity : 0]++;
+        int severity = category_code(row.severity, 4);
+        current->severity[severity]++;
     }
-    free_keys(seen);
-    if (status < 0) return 1;
+    /* Le menu, y compris le bonus, utilise seulement le tableau des 20 années. */
+    avl_free(seen);
+    if (status < 0) {
+        return 1;
+    }
     printf("Lecture terminee : %zu lignes de personnes.", lines);
-    if (ignored != 0) printf(" %zu lignes hors de 2005-2024 ignorees.", ignored);
+    if (ignored != 0) {
+        printf(" %zu lignes hors de 2005-2024 ignorees.", ignored);
+    }
     putchar('\n');
     year_menu(stats);
     return 0;
